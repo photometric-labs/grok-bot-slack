@@ -1,0 +1,4 @@
+# Local `wrangler dev` secrets (copy to .dev.vars, git-ignored). For production use `wrangler secret put`.
+SLACK_SIGNING_SECRET_BOT_ONE=
+ROUTINE_WEBHOOK_URL_BOT_ONE=
+ROUTINE_WEBHOOK_KEY_BOT_ONE=
