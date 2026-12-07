@@ -1,0 +1,13 @@
+# Copy to wrangler.toml. Secrets are NOT stored here; set them with `wrangler secret put <NAME>`.
+# For each bot <B> (upper-case, non-alphanumerics -> "_"; e.g. bot-one -> BOT_ONE):
+#   SLACK_SIGNING_SECRET_<B>   Slack app signing secret
+#   ROUTINE_WEBHOOK_URL_<B>    Grok Bot routine webhook URL
+#   ROUTINE_WEBHOOK_KEY_<B>    key used to HMAC-sign the forwarded request
+name = "slack-events-forwarder"
+main = "src/index.js"
+compatibility_date = "2026-12-06"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true

@@ -1,0 +1,29 @@
+# secrets and local config
+.env
+.dev.vars
+secrets/
+bots.json
+wrangler.toml
+*.token
+*.key
+*.signing
+*.url
+# runtime state and logs
+events-*.jsonl
+forwarded-*.jsonl
+threads-*.json
+last-seen-*.json
+*.log
+*.pid
+watch_relay.stop
+watch_relay.restart
+watch_relay.unhealthy
+# build / env
+venv/
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+.wrangler/
+*.bak
+*.bak*

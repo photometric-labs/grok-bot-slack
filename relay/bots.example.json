@@ -1,0 +1,30 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8787,
+  "bots": [
+    {
+      "name": "bot-one",
+      "app_token_env": "SLACK_BOT_ONE_APP_TOKEN",
+      "bot_token_env": "SLACK_BOT_ONE_BOT_TOKEN",
+      "poll_token_env": "SLACK_BOT_ONE_POLL_TOKEN",
+      "webhook_url": "",
+      "webhook_url_file": "secrets/bot-one.url",
+      "webhook_secret_file": "secrets/bot-one.key",
+      "webhook_auth": "hmac",
+      "signature_header": "X-Relay-Signature",
+      "forward": "mentions_dms"
+    },
+    {
+      "name": "bot-two",
+      "app_token_env": "SLACK_BOT_TWO_APP_TOKEN",
+      "bot_token_env": "SLACK_BOT_TWO_BOT_TOKEN",
+      "poll_token_env": "SLACK_BOT_TWO_POLL_TOKEN",
+      "webhook_url": "",
+      "webhook_url_file": "secrets/bot-two.url",
+      "webhook_secret_file": "secrets/bot-two.key",
+      "webhook_auth": "hmac",
+      "signature_header": "X-Relay-Signature",
+      "forward": "mentions_dms"
+    }
+  ]
+}

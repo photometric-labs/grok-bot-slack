@@ -1,0 +1,12 @@
+{
+  "name": "slack-events-forwarder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/worker.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  },
+  "license": "MIT"
+}
