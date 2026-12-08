@@ -85,6 +85,182 @@ def scrub(value: Any) -> Any:
     return value
 
 
+ADMIN_TOKEN_PATH = ROOT / "secrets" / "admin_user.token"
+REACTION_OK_ERRORS = {"already_reacted": "add", "no_reaction": "remove"}
+
+
+def _slack_error(exc: SlackApiError) -> str:
+    try:
+        return str(exc.response.get("error", "slack_error"))
+    except Exception:
+        return "slack_error"
+
+
+def react_message(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """reactions.add / reactions.remove. already_reacted / no_reaction count as ok."""
+    channel = body.get("channel")
+    ts = body.get("ts")
+    name = str(body.get("name") or "").strip().strip(":")
+    if not channel or not ts or not name:
+        return 400, {"ok": False, "error": "channel, ts and name are required"}
+    remove = bool(body.get("remove"))
+    try:
+        if remove:
+            web.reactions_remove(channel=channel, timestamp=ts, name=name)
+        else:
+            web.reactions_add(channel=channel, timestamp=ts, name=name)
+        return 200, {"ok": True, "error": None}
+    except SlackApiError as exc:
+        err = _slack_error(exc)
+        if err in REACTION_OK_ERRORS:
+            return 200, {"ok": True, "error": None, "note": err}
+        return 502, {"ok": False, "error": err}
+
+
+DEFAULT_WORKING_STATUS = "is working…"
+AGENT_SESSION_STATUSES = {"active", "processing", "suspended", "closed"}
+
+
+def _slack_call(web: Any, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+    resp = web.api_call(method, json=payload)
+    data = getattr(resp, "data", resp)
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def set_working_status(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Show or clear the grey "<bot> is working..." line on a message (Agent experience).
+
+    Body: {channel, thread_ts, status?, clear?, method?: auto|assistant|agents}
+    thread_ts = the user's message ts for a top-level DM (that message is the thread root);
+    `ts` is accepted as an alias. status "" or clear=true clears.
+    method auto (default): assistant.threads.setStatus, falling back to agents.sessions.setStatus.
+    """
+    channel = body.get("channel")
+    thread_ts = body.get("thread_ts") or body.get("ts")
+    if not channel or not thread_ts:
+        return 400, {"ok": False, "error": "channel and thread_ts are required"}
+    thread_ts = str(thread_ts)
+    method = str(body.get("method") or "auto").lower()
+    if method not in ("auto", "assistant", "agents"):
+        return 400, {"ok": False, "error": "method must be auto, assistant or agents"}
+    clear = bool(body.get("clear"))
+    status = body.get("status")
+    if status is not None and not isinstance(status, str):
+        return 400, {"ok": False, "error": "status must be a string"}
+    if clear or status == "":
+        clear = True
+        assistant_status = ""
+    else:
+        assistant_status = status if status is not None else DEFAULT_WORKING_STATUS
+    agent_status = "active" if clear else "processing"
+    if body.get("agent_status"):
+        agent_status = str(body["agent_status"])
+        if agent_status not in AGENT_SESSION_STATUSES:
+            return 400, {"ok": False, "error": "agent_status must be active, processing, suspended or closed"}
+    attempts: list[dict[str, Any]] = []
+
+    def try_assistant() -> bool:
+        try:
+            data = _slack_call(
+                web,
+                "assistant.threads.setStatus",
+                {"channel_id": channel, "thread_ts": thread_ts, "status": assistant_status},
+            )
+            attempts.append({"method": "assistant.threads.setStatus", "ok": bool(data.get("ok", True)), "error": data.get("error")})
+            return bool(data.get("ok", True))
+        except SlackApiError as exc:
+            attempts.append({"method": "assistant.threads.setStatus", "ok": False, "error": _slack_error(exc)})
+            return False
+
+    def try_agents() -> bool:
+        payload: dict[str, Any] = {"channel_id": channel, "thread_ts": thread_ts, "status": agent_status}
+        try:
+            data = _slack_call(web, "agents.sessions.setStatus", payload)
+            attempts.append({"method": "agents.sessions.setStatus", "ok": bool(data.get("ok", True)), "error": data.get("error"), "agent_status": agent_status})
+            return bool(data.get("ok", True))
+        except SlackApiError as exc:
+            attempts.append({"method": "agents.sessions.setStatus", "ok": False, "error": _slack_error(exc), "agent_status": agent_status})
+            return False
+
+    ok = False
+    if method in ("auto", "assistant"):
+        ok = try_assistant()
+    if not ok and method in ("auto", "agents"):
+        ok = try_agents()
+    used = next((a["method"] for a in attempts if a["ok"]), None)
+    out: dict[str, Any] = {
+        "ok": ok,
+        "channel": channel,
+        "thread_ts": thread_ts,
+        "clear": clear,
+        "status": assistant_status,
+        "used": used,
+        "attempts": attempts,
+    }
+    if not ok:
+        out["error"] = "; ".join(f"{a['method']}: {a.get('error')}" for a in attempts) or "no method tried"
+        return 502, out
+    return 200, out
+
+
+def load_admin_token(path: Path | None = None) -> str | None:
+    path = path or ADMIN_TOKEN_PATH
+    try:
+        if not path.is_file():
+            return None
+        return path.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def post_as_admin(
+    body: dict[str, Any],
+    bots_by_name: dict[str, Any],
+    make_client: Any = None,
+    token_path: Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Post as the workspace admin human user (user token file)."""
+    text = body.get("text")
+    channel = body.get("channel")
+    to_bot = body.get("to_bot")
+    if text is None or not str(text).strip():
+        return 400, {"ok": False, "error": "text is required"}
+    if not channel and not to_bot:
+        return 400, {"ok": False, "error": "channel or to_bot is required"}
+    token = load_admin_token(token_path)
+    if not token:
+        return 503, {
+            "ok": False,
+            "error": "admin user token missing: create secrets/admin_user.token (chmod 600)",
+        }
+    make_client = make_client or WebClient
+    user_web = make_client(token=token)
+    try:
+        if to_bot:
+            bot = bots_by_name.get(to_bot)
+            if bot is None:
+                return 404, {"ok": False, "error": f"unknown bot {to_bot}"}
+            bot_user = getattr(bot, "user_id", None)
+            if not bot_user:
+                if not getattr(bot, "bot_token", ""):
+                    return 503, {"ok": False, "error": f"no tokens for {to_bot}"}
+                auth = make_client(token=bot.bot_token).auth_test()
+                bot_user = auth.get("user_id")
+            if not bot_user:
+                return 502, {"ok": False, "error": f"could not resolve user id for {to_bot}"}
+            opened = user_web.conversations_open(users=bot_user)
+            channel = (opened.get("channel") or {}).get("id")
+            if not channel:
+                return 502, {"ok": False, "error": "conversations.open returned no channel"}
+        kwargs: dict[str, Any] = {"channel": channel, "text": text}
+        if body.get("thread_ts"):
+            kwargs["thread_ts"] = body["thread_ts"]
+        resp = user_web.chat_postMessage(**kwargs)
+        return 200, {"ok": True, "channel": resp.get("channel") or channel, "ts": resp.get("ts")}
+    except SlackApiError as exc:
+        return 502, {"ok": False, "error": _slack_error(exc)}
+
+
 def validate_upload_path(path_str: str | None) -> tuple[str | None, str | None]:
     """Return (realpath, None) if the file may be uploaded, else (None, error)."""
     if not path_str or not str(path_str).strip():
@@ -1519,7 +1695,7 @@ class Relay:
                 from urllib.parse import urlparse
 
                 path = urlparse(self.path).path
-                if path not in ("/post", "/upload"):
+                if path not in ("/post", "/upload", "/react", "/post_as_admin", "/status"):
                     self._json(404, {"ok": False, "error": "not found"})
                     return
                 body, err = self._read_json()
@@ -1527,6 +1703,10 @@ class Relay:
                     self._json(400, err)
                     return
                 assert body is not None
+                if path == "/post_as_admin":
+                    code, payload = post_as_admin(body, relay.by_name)
+                    self._json(code, payload)
+                    return
                 bot, bot_err, code = self._bot(body.get("bot"))
                 if bot_err:
                     self._json(code, bot_err)
@@ -1534,6 +1714,12 @@ class Relay:
                 assert bot is not None and bot.web is not None
                 if path == "/post":
                     self._handle_post(bot, body)
+                elif path == "/react":
+                    code, payload = react_message(bot.web, body)
+                    self._json(code, payload)
+                elif path == "/status":
+                    code, payload = set_working_status(bot.web, body)
+                    self._json(code, payload)
                 else:
                     self._handle_upload(bot, body)
 
