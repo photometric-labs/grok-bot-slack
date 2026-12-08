@@ -3,6 +3,11 @@
 #   SLACK_SIGNING_SECRET_<B>   Slack app signing secret
 #   ROUTINE_WEBHOOK_URL_<B>    Grok Bot routine webhook URL
 #   ROUTINE_WEBHOOK_KEY_<B>    key used to HMAC-sign the forwarded request
+#   SLACK_BOT_TOKEN_<B>        (secret) Slack bot token, only needed for the thread-mention check
+#                              (conversations.replies) on channel / group-DM thread replies;
+#                              without it those thread replies are not forwarded
+# Optional plain vars:
+#   SLACK_BOT_ID_<B>, SLACK_APP_ID_<B>, SLACK_BOT_USER_ID_<B>   recognise the bot's own messages/reactions
 name = "slack-events-forwarder"
 main = "src/index.js"
 compatibility_date = "2026-12-06"
