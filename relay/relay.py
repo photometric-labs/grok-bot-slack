@@ -117,6 +117,60 @@ def react_message(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 502, {"ok": False, "error": err}
 
 
+THREAD_ROOT_CACHE_TTL = 600.0  # seconds
+_thread_root_cache: dict[tuple[int, str, str], tuple[float, str]] = {}
+_thread_root_lock = threading.Lock()
+
+
+def _slack_get(web: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    resp = web.api_call(method, http_verb="GET", params=params)
+    data = getattr(resp, "data", resp)
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def resolve_thread_root(web: Any, channel: str, ts: str) -> tuple[str, str]:
+    """Return (root_ts, how) for the thread that contains message `ts`.
+
+    Slack's assistant/agent status applies to a thread, so a reply's ts is rejected
+    (invalid_thread_ts). If `ts` is a reply, use its thread_ts (the thread's first message);
+    for a top-level message (or a thread root) use its own ts.
+    Lookups are cached briefly per (client, channel, ts). If the lookup fails, the given ts
+    is used unchanged and how = "lookup_failed".
+    """
+    key = (id(web), channel, ts)
+    now = time.monotonic()
+    with _thread_root_lock:
+        hit = _thread_root_cache.get(key)
+        if hit and now - hit[0] < THREAD_ROOT_CACHE_TTL:
+            return hit[1], "cache"
+    msg: dict[str, Any] | None = None
+    try:
+        # conversations.* read methods take query params, not a JSON body (JSON -> invalid_arguments).
+        data = _slack_get(web, "conversations.replies", {"channel": channel, "ts": ts, "limit": 1, "inclusive": True})
+        for m in data.get("messages") or []:
+            if isinstance(m, dict) and str(m.get("ts")) == ts:
+                msg = m
+                break
+    except Exception:
+        msg = None
+    if msg is None:
+        try:
+            data = _slack_get(web, "conversations.history", {"channel": channel, "latest": ts, "oldest": ts, "limit": 1, "inclusive": True})
+            for m in data.get("messages") or []:
+                if isinstance(m, dict) and str(m.get("ts")) == ts:
+                    msg = m
+                    break
+        except Exception:
+            msg = None
+    if msg is None:
+        return ts, "lookup_failed"
+    root = str(msg.get("thread_ts") or ts)
+    how = "reply_resolved_to_root" if root != ts else "top_level"
+    with _thread_root_lock:
+        _thread_root_cache[key] = (now, root)
+    return root, how
+
+
 DEFAULT_WORKING_STATUS = "is working…"
 AGENT_SESSION_STATUSES = {"active", "processing", "suspended", "closed"}
 
@@ -130,16 +184,17 @@ def _slack_call(web: Any, method: str, payload: dict[str, Any]) -> dict[str, Any
 def set_working_status(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Show or clear the grey "<bot> is working..." line on a message (Agent experience).
 
-    Body: {channel, thread_ts, status?, clear?, method?: auto|assistant|agents}
-    thread_ts = the user's message ts for a top-level DM (that message is the thread root);
-    `ts` is accepted as an alias. status "" or clear=true clears.
+    Body: {channel, thread_ts, status?, clear?, method?: auto|assistant|agents, resolve_root?}
+    thread_ts = the user's message ts (a reply ts is fine: it is resolved to the thread's first
+    message ts, see resolve_thread_root); `ts` is accepted as an alias. status "" or clear=true clears.
+    resolve_root=false skips the lookup and uses the given ts as-is.
     method auto (default): assistant.threads.setStatus, falling back to agents.sessions.setStatus.
     """
     channel = body.get("channel")
     thread_ts = body.get("thread_ts") or body.get("ts")
     if not channel or not thread_ts:
         return 400, {"ok": False, "error": "channel and thread_ts are required"}
-    thread_ts = str(thread_ts)
+    requested_ts = str(thread_ts)
     method = str(body.get("method") or "auto").lower()
     if method not in ("auto", "assistant", "agents"):
         return 400, {"ok": False, "error": "method must be auto, assistant or agents"}
@@ -157,6 +212,11 @@ def set_working_status(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, A
         agent_status = str(body["agent_status"])
         if agent_status not in AGENT_SESSION_STATUSES:
             return 400, {"ok": False, "error": "agent_status must be active, processing, suspended or closed"}
+    # Status applies to the thread: always use the thread's first message ts.
+    if body.get("resolve_root") is False:
+        thread_ts, root_resolution = requested_ts, "disabled"
+    else:
+        thread_ts, root_resolution = resolve_thread_root(web, str(channel), requested_ts)
     attempts: list[dict[str, Any]] = []
 
     def try_assistant() -> bool:
@@ -194,6 +254,8 @@ def set_working_status(web: Any, body: dict[str, Any]) -> tuple[int, dict[str, A
         "thread_ts": thread_ts,
         "clear": clear,
         "status": assistant_status,
+        "requested_ts": requested_ts,
+        "root_resolution": root_resolution,
         "used": used,
         "attempts": attempts,
     }
