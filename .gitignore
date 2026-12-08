@@ -9,6 +9,7 @@ wrangler.toml
 *.signing
 *.url
 # runtime state and logs
+backoff_log.csv
 events-*.jsonl
 forwarded-*.jsonl
 threads-*.json
