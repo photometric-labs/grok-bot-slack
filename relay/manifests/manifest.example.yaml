@@ -21,6 +21,11 @@ oauth_config:
       - mpim:read
       - chat:write
       - users:read
+      - files:read
+      - files:write
+      - reactions:read
+      - reactions:write
+      - assistant:write
 settings:
   event_subscriptions:
     # Events API mode (Cloudflare Worker). Remove request_url and set
@@ -29,9 +34,10 @@ settings:
     bot_events:
       - app_mention
       - message.im
-      # Only needed for Socket Mode catch-up and tracked-thread follow-ups:
-      # - message.channels
-      # - message.groups
+      - message.channels
+      - message.groups
+      - message.mpim
+      - reaction_added
   interactivity:
     is_enabled: false
   org_deploy_enabled: false
