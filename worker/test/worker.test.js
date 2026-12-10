@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import worker from "../src/index.js";
+import worker, { parseAliases, resolveBot } from "../src/index.js";
 
 const SECRET = "test-signing-secret";
 const KEY = "test-routine-key";
@@ -278,3 +278,37 @@ test("file-only top-level channel upload is still not forwarded; channel thread 
   assert.equal(p.ts, "9.3");
   assert.equal(p.text, "[voice note file F0VOICE audio_message.m4a]");
 }, { "C1|9.2": ["<@UBOT> please check"] }));
+
+// --- route aliases (renamed bot keeps its old Request URL) ---
+const aliasEnv = { ...env, SLACK_BOT_ALIASES: "bot-old=bot-one, bad pair, x=x" };
+
+test("parseAliases reads old=new pairs and ignores malformed or self pairs", () => {
+  assert.deepEqual(parseAliases("bot-old=bot-one, bad pair, x=x"), { "bot-old": "bot-one" });
+  assert.deepEqual(parseAliases(undefined), {});
+  assert.equal(resolveBot("bot-old", aliasEnv), "bot-one");
+  assert.equal(resolveBot("bot-two", aliasEnv), "bot-two");
+  assert.equal(resolveBot("bot-old", env), "bot-old"); // no aliases configured
+});
+
+test("alias route: url_verification echoes challenge on the new route and the old alias", async () => {
+  for (const path of ["/slack/bot-one", "/slack/bot-old"]) {
+    const r = await run(signed(JSON.stringify({ type: "url_verification", challenge: "ch-alias" }), { path }), aliasEnv);
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "ch-alias");
+  }
+  const r = await run(signed(JSON.stringify({ type: "url_verification", challenge: "x" }), { path: "/slack/bot-old" }), env);
+  assert.equal(r.status, 404); // alias not configured
+});
+
+test("alias route: DM, mention and mentioned-thread reply forwarded as the new bot; own message skipped", () => withFetch(async (calls) => {
+  const one = [{ user_id: "UBOT" }];
+  for (const path of ["/slack/bot-one", "/slack/bot-old"]) {
+    const o = { path };
+    await run(signed(JSON.stringify(cb({ type: "message", channel: "D9", channel_type: "im", ts: "31.0", user: "UH", text: "hi" }, one)), o), aliasEnv);
+    await run(signed(JSON.stringify(cb({ type: "message", channel: "D9", channel_type: "im", ts: "32.0", user: "UBOT", text: "own" }, one)), o), aliasEnv);
+    await run(signed(JSON.stringify(cb({ type: "app_mention", channel: "C1", channel_type: "channel", ts: "33.0", user: "UH", text: "<@UBOT> hi" }, one)), o), aliasEnv);
+    await run(signed(JSON.stringify(cb({ type: "message", channel: "C1", channel_type: "channel", ts: "34.2", thread_ts: "34.1", user: "UH", text: "x" }, one)), o), aliasEnv);
+    await run(signed(JSON.stringify(cb({ type: "message", channel: "C2", channel_type: "channel", ts: "35.2", thread_ts: "35.1", user: "UH", text: "x" }, one)), o), aliasEnv);
+  }
+  assert.deepEqual(sent(calls).map((p) => [p.bot, p.ts]), [["bot-one", "31.0"], ["bot-one", "33.0"], ["bot-one", "35.2"], ["bot-one", "31.0"], ["bot-one", "33.0"], ["bot-one", "35.2"]]);
+}, { "C1|34.1": ["no mention here"], "C2|35.1": ["<@UBOT> bot-one thread"] }));
