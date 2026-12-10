@@ -14,6 +14,11 @@ Grok Bot -> local relay (relay/, 127.0.0.1:8787) -> Slack
 
 1. **Routine:** give a Grok Bot routine a webhook trigger and copy its POST URL and key.
 2. **Slack app:** create it from `relay/manifests/manifest.example.yaml`, install it, and note the signing secret and bot token.
+
+   The example manifest turns on Slack's **Agent messaging experience** (`features.agent_view`). Subscribe to
+   `app_home_opened` instead of `assistant_thread_started`: in agent mode, `app_home_opened` with `tab` = `"messages"`
+   tells you a user opened a DM with the app. The Worker acknowledges both events and does not forward them.
+   Switching an app from `assistant_view` to `agent_view` cannot be undone.
 3. **Worker:**
    ```bash
    cd worker && npm install && cp wrangler.toml.example wrangler.toml
@@ -24,6 +29,10 @@ Grok Bot -> local relay (relay/, 127.0.0.1:8787) -> Slack
    npx wrangler deploy
    ```
    Point the Slack app's Event Subscriptions URL at `https://<worker>/slack/bot-one`.
+
+   **Renamed bot:** to keep an old Request URL working after a rename, set the plain Worker var
+   `SLACK_BOT_ALIASES` to comma-separated `old=new` pairs (for example `bot-old=bot-one`). `/slack/bot-old`
+   then uses bot-one's secrets and forwards with `"bot":"bot-one"`.
 4. **Relay:**
    ```bash
    cd relay && python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
