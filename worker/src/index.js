@@ -26,6 +26,22 @@ function safeEqual(a, b) {
   return d === 0;
 }
 
+// Route aliases: an old route name that now maps to a renamed bot, so Slack can keep calling the old
+// Request URL after a rename. Set the plain var SLACK_BOT_ALIASES to comma-separated old=new pairs,
+// e.g. "bot-old=bot-one". The alias uses the new bot's secrets and is forwarded with the new bot name.
+export function parseAliases(raw) {
+  const out = {};
+  for (const pair of String(raw || "").split(",")) {
+    const [from, to] = pair.split("=").map((x) => (x || "").trim().toLowerCase());
+    if (/^[a-z0-9-]+$/.test(from) && /^[a-z0-9-]+$/.test(to || "") && from !== to) out[from] = to;
+  }
+  return out;
+}
+
+export function resolveBot(name, env = {}) {
+  return parseAliases(env.SLACK_BOT_ALIASES)[name] || name;
+}
+
 export function envKey(bot) {
   return bot.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
@@ -228,7 +244,7 @@ export default {
     const m = url.pathname.match(/^\/slack\/([a-z0-9-]+)\/?$/);
     if (!m) return new Response("not found", { status: 404 });
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
-    const bot = m[1];
+    const bot = resolveBot(m[1], env);
     const k = envKey(bot);
     const signing = env[`SLACK_SIGNING_SECRET_${k}`];
     if (!signing) return new Response("not found", { status: 404 });
