@@ -6,6 +6,10 @@ features:
   bot_user:
     display_name: My Bot
     always_online: true
+  # Agent messaging experience ("Mark this app as an agent app"). Suggested prompts are dynamic
+  # (set at runtime with assistant.threads.setSuggestedPrompts), so none are hard-coded here.
+  # Add agent_description: "..." if you want a description on the app's Messages tab.
+  agent_view: {}
 oauth_config:
   scopes:
     bot:
@@ -30,9 +34,13 @@ settings:
   event_subscriptions:
     # Events API mode (Cloudflare Worker). Remove request_url and set
     # socket_mode_enabled: true below to use Socket Mode (local relay) instead.
-    request_url: https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/slack/bot-one
+    request_url: https://slack-events.example.com/slack/bot-one
     bot_events:
       - app_mention
+      # Agent messaging experience: app_home_opened (tab "messages") tells you a user opened the DM.
+      # Do not subscribe to assistant_thread_started; it no longer signals this.
+      - app_home_opened
+      - assistant_thread_context_changed
       - message.im
       - message.channels
       - message.groups
