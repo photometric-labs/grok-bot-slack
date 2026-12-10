@@ -16,3 +16,7 @@ preview_urls = false
 
 [observability]
 enabled = true
+
+# Optional: old route names that map to a renamed bot (comma-separated old=new pairs).
+# [vars]
+# SLACK_BOT_ALIASES = "bot-old=bot-one"
