@@ -40,6 +40,10 @@ Grok Bot -> local relay (relay/, 127.0.0.1:8787) -> Slack
    ./run_relay.sh start
    ```
 
+## New bot
+
+See `ONBOARDING.md`. The routine prompt to paste into the bot's webhook routine is `routines/slack-routine-prompt-template.md`; the app manifest template is `relay/manifests/manifest-template.yaml`.
+
 ## Use
 
 ```bash
