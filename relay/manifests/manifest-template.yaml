@@ -1,0 +1,58 @@
+# Slack app manifest template for one Grok Bot. Create the app at https://api.slack.com/apps
+# ("Create New App" -> "From a manifest"), then install it to <WORKSPACE_NAME>.
+# Replace <BOT_NAME>, <BOT_SLUG> and <FORWARDER_URL>. <BOT_SLUG> is the bot's name in the
+# forwarder route and in relay bots.json (lowercase, dashes), e.g. bot-one.
+display_information:
+  name: <BOT_NAME>
+features:
+  bot_user:
+    display_name: <BOT_NAME>
+    always_online: true
+  # Agent messaging experience ("Mark this app as an agent app"). Needed for the grey
+  # "<BOT_NAME> is working..." line set through the relay's /status.
+  # Switching an app from assistant_view to agent_view cannot be undone.
+  agent_view: {}
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:history
+      - channels:read
+      - groups:history
+      - groups:read
+      - im:history
+      - im:read
+      - im:write
+      - mpim:history
+      - mpim:read
+      - chat:write
+      - users:read
+      - assistant:write
+      # Needed to download voice notes and other files for transcription.
+      - files:read
+      # Optional: sending files back.
+      - files:write
+      # Optional: reading / adding emoji reactions.
+      - reactions:read
+      - reactions:write
+settings:
+  event_subscriptions:
+    # Events API mode: the forwarder Worker. Socket Mode must stay off for this mode.
+    request_url: <FORWARDER_URL>/slack/<BOT_SLUG>
+    bot_events:
+      - app_mention
+      # Agent mode: app_home_opened (tab "messages") means a user opened the DM with the app.
+      # Do not subscribe to assistant_thread_started.
+      - app_home_opened
+      - assistant_thread_context_changed
+      - message.im
+      - message.channels
+      - message.groups
+      - message.mpim
+      # Optional: forward emoji reactions to the routine.
+      - reaction_added
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

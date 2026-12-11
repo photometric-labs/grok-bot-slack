@@ -2,8 +2,13 @@
 """Small read-only helpers for reading Slack threads, DM history and message files.
 
 The bot token is read from the relay's .env (git-ignored) and never printed.
-Set SLACK_TOOLS_ENV to the .env path (default: ../.env next to this tools folder)
-and SLACK_TOOLS_TOKEN_ENV to the variable name in it (default: SLACK_BOT_ONE_BOT_TOKEN).
+Set SLACK_TOOLS_ENV to the .env path (default: ../.env next to this tools folder).
+Which bot's token is used (the per-bot switch):
+  SLACK_READ_AS=<bot>        bot name from bots.json (its "bot_token_env" is used), or a short
+                             key: SLACK_READ_AS=bot-two or bot_two -> SLACK_BOT_TWO_BOT_TOKEN
+  SLACK_TOOLS_TOKEN_ENV=NAME exact variable name (overrides SLACK_READ_AS)
+  default                    SLACK_BOT_ONE_BOT_TOKEN
+Each bot should read as itself, so it only sees the channels it is in.
 
 Usage:
   python3 slack_read.py thread <channel> <thread_ts> [last_n=20] [chars=300]
@@ -23,17 +28,45 @@ from slack_sdk import WebClient
 DEFAULT_ENV = Path(__file__).resolve().parent.parent / ".env"
 
 
-def load_token() -> str:
-    env_path = Path(os.environ.get("SLACK_TOOLS_ENV", str(DEFAULT_ENV)))
-    name = os.environ.get("SLACK_TOOLS_TOKEN_ENV", "SLACK_BOT_ONE_BOT_TOKEN")
-    token = os.environ.get(name, "")
-    if not token and env_path.is_file():
+def _read_env_file(env_path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if env_path.is_file():
         for line in env_path.read_text().splitlines():
             line = line.strip()
+            if line.startswith("export "):
+                line = line[7:]
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
-                if k.strip() == name:
-                    token = v.strip().strip('"').strip("'")
+                values[k.strip()] = v.strip().strip('"').strip("'")
+    return values
+
+
+def token_env_name(env_path: Path = DEFAULT_ENV) -> str:
+    """Name of the .env variable holding the token of the bot we read as."""
+    explicit = os.environ.get("SLACK_TOOLS_TOKEN_ENV", "").strip()
+    if explicit:
+        return explicit
+    read_as = os.environ.get("SLACK_READ_AS", "").strip()
+    if not read_as:
+        return "SLACK_BOT_ONE_BOT_TOKEN"
+    bots_path = env_path.parent / "bots.json"
+    if not bots_path.is_file():
+        bots_path = env_path.parent / "bots.example.json"
+    if bots_path.is_file():
+        try:
+            for bot in json.loads(bots_path.read_text()).get("bots", []):
+                if str(bot.get("name", "")).lower() == read_as.lower() and bot.get("bot_token_env"):
+                    return str(bot["bot_token_env"])
+        except (ValueError, AttributeError):
+            pass
+    key = "".join(ch if ch.isalnum() else "_" for ch in read_as.upper())
+    return f"SLACK_{key}_BOT_TOKEN"
+
+
+def load_token() -> str:
+    env_path = Path(os.environ.get("SLACK_TOOLS_ENV", str(DEFAULT_ENV)))
+    name = token_env_name(env_path)
+    token = os.environ.get(name, "") or _read_env_file(env_path).get(name, "")
     if not token:
         sys.exit(f"no {name} in environment or {env_path}")
     return token
