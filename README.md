@@ -51,6 +51,24 @@ Add `"thread_ts"` to reply in a thread. `/status` takes the same `bot`, `channel
 
 `/post` also accepts optional `"blocks"` (Slack Block Kit) and `"attachments"` lists, forwarded as-is to `chat.postMessage`. Keep `"text"` as the notification/accessibility fallback. Non-list `blocks` or `attachments` return HTTP 400.
 
+## Syncing Bot Avatars
+
+A Grok Bot can export its exact native profile picture with the built-in `UpdateAvatar` tool (`action: "copy"`). That file is the source image for Slack.
+
+Slack bot tokens (`xoxb-`) cannot set the bot avatar with `users.setPhoto`; Slack rejects them with `not_allowed_token_type`. `apps.icon.set` needs an app-configuration token with `app_configurations:write`, which a normal bot token does not have. Prepare a square PNG and upload it in the Slack app settings.
+
+```bash
+# Discover app_id and the current Slack avatar (no image prep)
+python3 relay/tools/sync_bot_avatar.py --bot bot-one --inspect-only
+
+# Convert the exported avatar to a 1024x1024 RGB PNG (transparency composited onto #000000)
+python3 relay/tools/sync_bot_avatar.py --bot bot-one --source ./exported-avatar.png
+```
+
+`--bot` reads `bot_token_env` from `relay/bots.json` (or `--bots-config`). You can pass `--token-env SLACK_BOT_ONE_BOT_TOKEN` instead. The token is loaded from the environment or `relay/.env` and is never printed. Image prep needs Pillow (`python3 -m pip install Pillow`). Slack app icons must be square and between 512x512 and 2000x2000; 1024x1024 is the default.
+
+The helper prints the bot `user_id`, `bot_id`, `app_id`, current `avatar_hash` and image URLs, the prepared PNG path, and the upload page `https://api.slack.com/apps/<app_id>/general`. Open that URL, then under **Display Information -> App icon** upload the prepared PNG. If you have an app-configuration token, you can send the same file with `apps.icon.set`.
+
 ## Tests
 
 ```bash
