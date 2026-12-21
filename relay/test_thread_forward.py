@@ -305,6 +305,70 @@ class ThreadTrackerTest(unittest.TestCase):
         self.assertEqual(to_fwd, [])
         self.assertNotIn(THREAD, tracked.get(CHANNEL, set()))
 
+    def test_other_bot_file_upload_does_not_track_or_forward_on_parent_user_id(self) -> None:
+        bot = relay.BotRuntime(
+            {
+                "name": "bot-two",
+                "app_token_env": "MISSING_APP",
+                "bot_token_env": "MISSING_BOT",
+                "forward": "mentions_dms",
+            }
+        )
+        bot.user_id = BOT
+        bot.bot_id = "B123BOT"
+        other_bot = relay.BotRuntime(
+            {
+                "name": "bot-other",
+                "app_token_env": "MISSING_APP",
+                "bot_token_env": "MISSING_BOT",
+            }
+        )
+        other_bot.bot_id = "B0OTHERBOT"
+        r = relay.Relay({"bots": []})
+        r.bots = [bot, other_bot]
+        r.by_name = {bot.name: bot, other_bot.name: other_bot}
+        upload = {
+            "type": "message",
+            "user": "U0OTHERBOT",
+            "bot_id": "B0OTHERBOT",
+            "app_id": "A0OTHERAPP",
+            "upload": True,
+            "subtype": "file_share",
+            "text": "",
+            "channel": CHANNEL,
+            "ts": FOLLOW,
+            "thread_ts": THREAD,
+            "parent_user_id": BOT,
+        }
+        self.assertNotIn("bot_profile", upload)
+        self.assertTrue(relay.is_bot_message(upload, {"B123BOT", "B0OTHERBOT"}, "B123BOT"))
+        self.assertTrue(
+            relay.is_loop_event(upload, BOT, "B123BOT", {"B123BOT", "B0OTHERBOT"})
+        )
+        r._handle_payload(bot, {"type": "event_callback", "event": upload})
+        self.assertFalse(bot.threads.contains(CHANNEL, THREAD))
+        tracked: dict[str, set[str]] = {}
+        to_fwd, _, _ = relay.select_catchup_forwards(
+            [{**upload, "channel": CHANNEL}],
+            user_id=BOT,
+            bot_id="B123BOT",
+            relay_bot_ids={"B123BOT", "B0OTHERBOT"},
+            forward_only="mentions_dms",
+            tracked=tracked,
+            already=set(),
+            last_seen={},
+        )
+        self.assertEqual(to_fwd, [])
+        self.assertNotIn(THREAD, tracked.get(CHANNEL, set()))
+        # Human admin user-token posts still count as human.
+        self.assertFalse(
+            relay.is_bot_message(
+                {"user": "UADMIN", "bot_id": "B123BOT", "app_id": "A123APP", "text": "admin ping"},
+                {"B123BOT", "B0OTHERBOT"},
+                "B123BOT",
+            )
+        )
+
     def test_remember_outgoing_from_post_and_upload(self) -> None:
         bot = relay.BotRuntime(
             {

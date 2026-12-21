@@ -598,13 +598,29 @@ def slack_ts_gt(left: str | None, right: str | None) -> bool:
         return left > right
 
 
-def is_bot_message(event: dict[str, Any] | None) -> bool:
-    """True for Slack app/bot posts, including chat.postMessage events with no subtype."""
+def is_bot_message(
+    event: dict[str, Any] | None,
+    bot_ids: set[str] | None = None,
+    own_bot_id: str | None = None,
+) -> bool:
+    """True for Slack app/bot posts, including chat.postMessage and bot file uploads.
+
+    Bot file uploads often carry bot_id, the bot user id, upload:true and no bot_profile.
+    Human admin user-token posts can carry this app's bot_id, but not another relay bot's.
+    """
     if not isinstance(event, dict):
         return False
     if event.get("subtype") == "bot_message" or event.get("bot_profile"):
         return True
-    if event.get("bot_id") and not event.get("user"):
+    incoming = event.get("bot_id")
+    if incoming and not event.get("user"):
+        return True
+    other_bot_ids = set(bot_ids or [])
+    if own_bot_id:
+        other_bot_ids.discard(own_bot_id)
+    if incoming and incoming in other_bot_ids:
+        return True
+    if incoming and event.get("upload") is True:
         return True
     return False
 
@@ -618,6 +634,11 @@ def is_loop_event(
     if user_id and event.get("user") == user_id:
         return True
     incoming_bot_id = event.get("bot_id")
+    other_bot_ids = set(relay_bot_ids) - ({bot_id} if bot_id else set())
+    # Another relay bot's bot_id is a loop even when Slack fills in that bot's user
+    # and omits bot_profile (chat.postMessage and file uploads).
+    if incoming_bot_id and incoming_bot_id in other_bot_ids:
+        return True
     # Human admin posts via this app's user token can carry a bot_id plus a distinct
     # human user and no bot_profile; those must still be forwarded.
     human_user_token = bool(
@@ -625,10 +646,13 @@ def is_loop_event(
         and event.get("user") != user_id
         and not event.get("bot_profile")
         and event.get("subtype") != "bot_message"
+        and event.get("upload") is not True
     )
     if bot_id and incoming_bot_id == bot_id and not human_user_token:
         return True
     if incoming_bot_id and incoming_bot_id in relay_bot_ids and not human_user_token:
+        return True
+    if is_bot_message(event, relay_bot_ids, bot_id) and incoming_bot_id in relay_bot_ids:
         return True
     return False
 
@@ -680,7 +704,7 @@ def select_catchup_forwards(
         own_parent = (
             bool(user_id)
             and msg.get("parent_user_id") == user_id
-            and not is_bot_message(msg)
+            and not is_bot_message(msg, relay_bot_ids, bot_id)
         )
         if participates or own_parent:
             ch = msg.get("channel") or ""
@@ -714,7 +738,7 @@ def select_catchup_forwards(
             msg.get("thread_ts"),
             user_id,
             local_tracked,
-            None if is_bot_message(msg) else msg.get("parent_user_id"),
+            None if is_bot_message(msg, relay_bot_ids, bot_id) else msg.get("parent_user_id"),
         ):
             continue
         to_forward.append(msg)
@@ -1541,7 +1565,11 @@ class Relay:
             )
             return
         if bot.forward_only == "mentions_dms":
-            parent_user_id = None if is_bot_message(event) else event.get("parent_user_id")
+            parent_user_id = (
+                None
+                if is_bot_message(event, self.relay_bot_ids(), bot.bot_id)
+                else event.get("parent_user_id")
+            )
             if not should_forward_mentions_dms(
                 compact.get("channel"),
                 compact.get("text") or "",
