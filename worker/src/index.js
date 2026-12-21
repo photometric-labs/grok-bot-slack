@@ -1,9 +1,11 @@
 // Stateless Slack Events API -> routine webhook forwarder. See wrangler.toml.example.
-// Forwarding rules (7 Dec 2026):
+// Forwarding rules (7 Dec 2026, thread-on-own-message 21 Dec 2026):
 //   - DMs (channel_type im): every message.
 //   - Channels (public/private) and group DMs (mpim): @mentions (app_mention), and thread replies
-//     (thread_ts differs from ts) only when this bot is @mentioned somewhere in that thread.
-//     Mentions elsewhere in the thread are checked with conversations.replies (bot token secret).
+//     (thread_ts differs from ts) when this bot authored the parent, already participated in the
+//     thread, or is @mentioned somewhere in that thread. A human reply whose parent_user_id is this
+//     bot is forwarded immediately; otherwise conversations.replies is checked (bot token secret).
+//     Another bot's reply without an @mention does not auto-wake this bot (bot-to-bot loop guard).
 //   - Plain top-level channel / group-DM messages: not forwarded.
 //   - reaction_added: every emoji reaction a person adds to a message in any DM/channel/group DM the bot is
 //     in (needs bot event reaction_added + bot scope reactions:read on the Slack app). Own reactions skipped.
@@ -89,6 +91,21 @@ function isOwnMessage(ev, ownUsers, ids) {
   return !ev.user || ownUsers.includes(ev.user);
 }
 
+// Incoming thread reply from another bot (or this bot). Real chat.postMessage bot events carry
+// user + bot_id + app_id + bot_profile and often omit subtype "bot_message". A human posting with
+// this app's user token may carry bot_id/app_id plus a distinct human user and no bot_profile.
+function isNonHumanSender(ev, ownUsers, ids = {}) {
+  if (ev.subtype === "bot_message" || ev.bot_profile) return true;
+  if (!ev.bot_id) return false;
+  const humanUser = Boolean(ev.user && !ownUsers.includes(ev.user));
+  if (!humanUser) return true;
+  // Another app's ids are a bot even when Slack fills in that bot's user id.
+  if (ids.appId && ev.app_id && ev.app_id !== ids.appId) return true;
+  // User-token posts in this workspace use a distinct bot_id plus this app's app_id.
+  if (ids.botId && ev.bot_id !== ids.botId && !(ids.appId && ev.app_id === ids.appId)) return true;
+  return false;
+}
+
 // File-only messages (Slack voice clips, uploads with no caption) arrive with text "" and subtype file_share.
 // Summarise the attached files so the routine knows there is a file to fetch/transcribe.
 function fileSummaries(ev) {
@@ -165,7 +182,15 @@ export function decide(envelope, ids = {}) {
   if (conversationKind(ev) === "dm") return { compact, reason: "dm" };
   // A channel / group-DM message that @mentions the bot also arrives as app_mention; forward only that copy.
   if (ownUsers.some((u) => rawText.includes(`<@${u}>`))) return { compact: null, reason: "mention_duplicate_of_app_mention" };
-  if (threadTs && threadTs !== ts) return { compact, reason: "thread_reply", checkThread: [channel, threadTs], ownUsers };
+  if (threadTs && threadTs !== ts) {
+    const fromBot = isNonHumanSender(ev, ownUsers, ids);
+    // Stateless fast-path: a human reply to this bot's own parent needs no conversations.replies call.
+    if (!fromBot && ev.parent_user_id && ownUsers.includes(ev.parent_user_id)) {
+      return { compact, reason: "thread_reply_own_parent" };
+    }
+    // Other bots keep the mention-only check so they cannot auto-wake us just by posting in our thread.
+    return { compact, reason: "thread_reply", checkThread: [channel, threadTs], ownUsers, mentionsOnly: fromBot };
+  }
   return { compact: null, reason: "top_level_channel_message" };
 }
 
@@ -204,8 +229,10 @@ export function classify(envelope, ids = {}) {
   return decide(envelope, ids).compact;
 }
 
-/** Does any message in the thread (root or replies) @mention one of the bot's user ids? null = could not check. */
-export async function threadMentionsBot(token, channel, root, ownUsers, fetchImpl = fetch) {
+/** Does any message in the thread (root or replies) involve this bot? null = could not check.
+ *  Involved = this bot authored/participated (isOwnMessage) or a message @mentions one of its user ids.
+ *  mentionsOnly skips authorship so another bot's reply cannot auto-wake us without an @mention. */
+export async function threadInvolvesBot(token, channel, root, ownUsers, ids = {}, fetchImpl = fetch, { mentionsOnly = false } = {}) {
   if (!token || !ownUsers?.length) return null;
   const tags = ownUsers.map((u) => `<@${u}`);
   let cursor = "";
@@ -216,6 +243,7 @@ export async function threadMentionsBot(token, channel, root, ownUsers, fetchImp
     const data = await r.json().catch(() => ({}));
     if (!data.ok) return null;
     for (const m of data.messages || []) {
+      if (!mentionsOnly && isOwnMessage(m, ownUsers, ids)) return true;
       const t = typeof m.text === "string" ? m.text : "";
       if (tags.some((tag) => t.includes(tag))) return true;
     }
@@ -223,6 +251,11 @@ export async function threadMentionsBot(token, channel, root, ownUsers, fetchImp
     if (!cursor) break;
   }
   return false;
+}
+
+/** Mention-only scan. Kept as an alias for callers that imported the old name. */
+export async function threadMentionsBot(token, channel, root, ownUsers, fetchImpl = fetch) {
+  return threadInvolvesBot(token, channel, root, ownUsers, {}, fetchImpl, { mentionsOnly: true });
 }
 
 async function forward(bot, compact, url, key, reason) {
@@ -271,12 +304,13 @@ export default {
       // Answer Slack right away; check the thread and forward in the background.
       const ownUsers = [...new Set([...(d.ownUsers || []), env[`SLACK_BOT_USER_ID_${k}`]].filter(Boolean))];
       ctx.waitUntil((async () => {
-        const mentioned = await threadMentionsBot(env[`SLACK_BOT_TOKEN_${k}`], d.checkThread[0], d.checkThread[1], ownUsers)
-          .catch((e) => { console.log(JSON.stringify({ at: "thread_check_error", bot, error: String(e) })); return null; });
-        if (mentioned === true) {
-          if (target && key) await forward(bot, compact, target, key, "thread_reply_bot_mentioned_in_thread");
+        const involved = await threadInvolvesBot(
+          env[`SLACK_BOT_TOKEN_${k}`], d.checkThread[0], d.checkThread[1], ownUsers, ids, fetch, { mentionsOnly: !!d.mentionsOnly },
+        ).catch((e) => { console.log(JSON.stringify({ at: "thread_check_error", bot, error: String(e) })); return null; });
+        if (involved === true) {
+          if (target && key) await forward(bot, compact, target, key, d.mentionsOnly ? "thread_reply_bot_mentioned_in_thread" : "thread_reply_bot_in_thread");
         } else {
-          logSkip(mentioned === false ? "thread_reply_bot_not_mentioned_in_thread" : "thread_reply_check_failed");
+          logSkip(involved === false ? (d.mentionsOnly ? "thread_reply_bot_not_mentioned_in_thread" : "thread_reply_bot_not_in_thread") : "thread_reply_check_failed");
         }
       })().catch((e) => console.log(JSON.stringify({ at: "forward_error", bot, error: String(e) }))));
       return new Response("ok", { status: 200 });

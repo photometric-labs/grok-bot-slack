@@ -7,7 +7,7 @@ Slack -> Cloudflare Worker (worker/) -> Grok Bot routine webhook
 Grok Bot -> local relay (relay/, 127.0.0.1:8787) -> Slack
 ```
 
-- **Worker** checks Slack's signature and forwards DMs, @mentions, replies in threads where the bot was mentioned, and reactions as a small signed JSON payload.
+- **Worker** checks Slack's signature and forwards DMs, @mentions, replies in threads where the bot was mentioned or that started on the bot's own messages, and reactions as a small signed JSON payload. Replies in threads started on a bot's own messages automatically notify that bot without needing an `@mention`. Another bot's reply in that thread does not wake it unless the reply `@mention`s the bot.
 - **Relay** lets the bot post (`/post`), react (`/react`), show the grey "is working…" line (`/status`) and read history, without ever seeing a token.
 
 ## Setup
