@@ -24,7 +24,11 @@ function run(req, e = env) {
   const waits = [];
   return worker.fetch(req, e, { waitUntil: (p) => waits.push(p) }).then(async (r) => { await Promise.all(waits); return r; });
 }
-// threads: map "channel|root" -> array of message texts in that thread (Slack conversations.replies mock)
+// threads: map "channel|root" -> array of message texts or message objects (Slack conversations.replies mock)
+function threadMessage(entry, i) {
+  if (entry && typeof entry === "object") return { ts: `${i}.0`, text: "", ...entry };
+  return { ts: `${i}.0`, text: entry };
+}
 function withFetch(fn, threads = {}) {
   const calls = []; const slackCalls = []; const orig = globalThis.fetch;
   globalThis.fetch = async (u, init) => {
@@ -33,7 +37,7 @@ function withFetch(fn, threads = {}) {
       const q = new URL(url).searchParams; slackCalls.push(q.get("channel") + "|" + q.get("ts"));
       const texts = threads[q.get("channel") + "|" + q.get("ts")];
       if (texts === "error") return Response.json({ ok: false, error: "thread_not_found" });
-      return Response.json({ ok: true, messages: (texts || []).map((t, i) => ({ ts: `${i}.0`, text: t })) });
+      return Response.json({ ok: true, messages: (texts || []).map(threadMessage) });
     }
     calls.push({ u: url, init }); return new Response("ok", { status: 200 });
   };
@@ -189,6 +193,55 @@ test("human channel thread reply posted with this app's user token is forwarded 
   await withFetch(async (calls) => { await run(signed(JSON.stringify(e)), envCfg); n = calls.length; }, { "C1|30.1": ["<@UBOT> look"] });
   assert.equal(n, 1);
 });
+
+test("human reply to this bot's own parent is forwarded without conversations.replies", () => withFetch(async (calls, slackCalls) => {
+  await run(signed(JSON.stringify(msg({ ts: "40.2", thread_ts: "40.1", text: "follow-up", parent_user_id: "UBOT" }))), envCfg);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].init.body).ts, "40.2");
+  assert.deepEqual(slackCalls, []);
+}));
+
+test("human user-token reply to this bot's own parent is forwarded on the fast-path", () => withFetch(async (calls, slackCalls) => {
+  const e = msg({ user: "UADMIN", bot_id: "BUSERTOKEN", app_id: "AAPP", ts: "40.3", thread_ts: "40.1", text: "admin follow-up", parent_user_id: "UBOT" });
+  e.authorizations = adminAuth;
+  await run(signed(JSON.stringify(e)), envCfg);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(slackCalls, []);
+}));
+
+test("human reply without parent_user_id is forwarded when the thread root was posted by this bot", async () => {
+  await withFetch(async (calls, slackCalls) => {
+    await run(signed(JSON.stringify(msg({ ts: "41.2", thread_ts: "41.1", text: "follow-up" }))), envCfg);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(slackCalls, ["C1|41.1"]);
+  }, { "C1|41.1": [{ user: "UBOT", text: "bot root" }, { user: "UH", text: "follow-up" }] });
+  await withFetch(async (calls) => {
+    await run(signed(JSON.stringify(msg({ ts: "42.2", thread_ts: "42.1", text: "follow-up" }))), envCfg);
+    assert.equal(calls.length, 1);
+  }, { "C1|42.1": [{ bot_id: "BBOT", app_id: "AAPP", subtype: "bot_message", text: "bot root via ids" }] });
+});
+
+test("multi-bot channel: reply to Bot A wakes Bot A only; @BotB in that thread wakes each bot once", () => withFetch(async (calls) => {
+  const botTwo = [{ user_id: "UBTWO" }];
+  const two = { path: "/slack/bot-two" };
+  const replyA = { type: "message", channel: "C1", channel_type: "channel", ts: "50.2", thread_ts: "50.1", user: "UH", text: "thanks", parent_user_id: "UBOT" };
+  await run(signed(JSON.stringify(cb(replyA))), envCfg);
+  await run(signed(JSON.stringify(cb(replyA, botTwo)), two), envCfg);
+  const mentionB = { channel: "C1", channel_type: "channel", ts: "50.3", thread_ts: "50.1", user: "UH", text: "<@UBTWO> please check", parent_user_id: "UBOT" };
+  await run(signed(JSON.stringify(cb({ type: "message", ...mentionB }))), envCfg);
+  await run(signed(JSON.stringify(cb({ type: "message", ...mentionB }, botTwo)), two), envCfg);
+  await run(signed(JSON.stringify(cb({ type: "app_mention", ...mentionB }, botTwo)), two), envCfg);
+  assert.deepEqual(sent(calls).map((p) => [p.bot, p.ts]), [["bot-one", "50.2"], ["bot-one", "50.3"], ["bot-two", "50.3"]]);
+}, { "C1|50.1": [{ user: "UBOT", text: "bot-one root" }, { user: "UH", text: "thanks" }] }));
+
+test("another bot replying in this bot's thread without an @mention is skipped", () => withFetch(async (calls, slackCalls) => {
+  await run(signed(JSON.stringify(msg({
+    user: "UOTHER", bot_id: "BOTHER", subtype: "bot_message", ts: "51.2", thread_ts: "51.1",
+    text: "bot follow-up", parent_user_id: "UBOT",
+  }))), envCfg);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(slackCalls, ["C1|51.1"]);
+}, { "C1|51.1": [{ user: "UBOT", text: "bot-one root" }, { user: "UOTHER", bot_id: "BOTHER", subtype: "bot_message", text: "bot follow-up" }] }));
 
 // --- reaction_added (7 Dec 2026) ---
 const react = (o = {}, item = {}) => cb({

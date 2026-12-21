@@ -39,6 +39,20 @@ class MentionsDmsFilterTest(unittest.TestCase):
             relay.should_forward_mentions_dms(CHANNEL, "follow up", THREAD, BOT, {})
         )
 
+    def test_parent_user_id_matching_bot_forwards_when_threads_empty(self) -> None:
+        self.assertTrue(
+            relay.should_forward_mentions_dms(
+                CHANNEL, "follow up", THREAD, BOT, {}, parent_user_id=BOT
+            )
+        )
+
+    def test_other_bots_parent_user_id_does_not_forward(self) -> None:
+        self.assertFalse(
+            relay.should_forward_mentions_dms(
+                CHANNEL, "follow up", THREAD, BOT, {}, parent_user_id="UOTHERBOT"
+            )
+        )
+
     def test_tracked_thread_reply_is_forwarded(self) -> None:
         tracked = {CHANNEL: {THREAD}}
         self.assertTrue(
@@ -167,6 +181,44 @@ class ThreadTrackerTest(unittest.TestCase):
         # The bot's own later message still fails the loop guard.
         self.assertTrue(
             relay.Relay({"bots": []})._is_loop(bot, {"user": BOT, "channel": CHANNEL, "thread_ts": THREAD})
+        )
+
+    def test_handle_payload_parent_user_id_tracks_thread_when_empty(self) -> None:
+        bot = relay.BotRuntime(
+            {
+                "name": "bot-two",
+                "app_token_env": "MISSING_APP",
+                "bot_token_env": "MISSING_BOT",
+                "forward": "mentions_dms",
+            }
+        )
+        bot.user_id = BOT
+        bot.bot_id = "B123BOT"
+        r = relay.Relay({"bots": []})
+        r.bots = [bot]
+        r.by_name = {bot.name: bot}
+        self.assertFalse(bot.threads.contains(CHANNEL, THREAD))
+        r._handle_payload(
+            bot,
+            {
+                "type": "event_callback",
+                "event": {
+                    "type": "message",
+                    "user": "U999OTHER",
+                    "text": "follow up on your post",
+                    "channel": CHANNEL,
+                    "ts": FOLLOW,
+                    "thread_ts": THREAD,
+                    "parent_user_id": BOT,
+                },
+            },
+        )
+        self.assertTrue(bot.threads.contains(CHANNEL, THREAD))
+        # A later reply stays tracked even without parent_user_id.
+        self.assertTrue(
+            relay.should_forward_mentions_dms(
+                CHANNEL, "and another thing", THREAD, BOT, bot.threads.snapshot()
+            )
         )
 
     def test_remember_outgoing_from_post_and_upload(self) -> None:

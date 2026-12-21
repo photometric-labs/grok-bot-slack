@@ -412,12 +412,16 @@ def should_forward_mentions_dms(
     thread_ts: str | None,
     user_id: str | None,
     tracked: dict[str, set[str]],
+    parent_user_id: str | None = None,
 ) -> bool:
     ch = channel or ""
     mentioned = bool(user_id) and f"<@{user_id}>" in (text or "")
     if ch.startswith("D") or mentioned:
         return True
     if thread_ts and thread_ts in tracked.get(ch, set()):
+        return True
+    # Reply in a thread started on this bot's own message (survives restart / empty tracker).
+    if thread_ts and user_id and parent_user_id == user_id:
         return True
     return False
 
@@ -652,7 +656,9 @@ def select_catchup_forwards(
     local_already = set(already)
 
     def consider_track(msg: dict[str, Any]) -> None:
-        if event_participates(user_id, msg.get("user"), msg.get("text") or ""):
+        participates = event_participates(user_id, msg.get("user"), msg.get("text") or "")
+        own_parent = bool(user_id) and msg.get("parent_user_id") == user_id
+        if participates or own_parent:
             ch = msg.get("channel") or ""
             root = thread_root(msg.get("thread_ts"), msg.get("ts"))
             if ch and root:
@@ -679,7 +685,12 @@ def select_catchup_forwards(
         local_already.add((channel, ts))
         to_log.append(msg)
         if forward_only == "mentions_dms" and not should_forward_mentions_dms(
-            channel, msg.get("text") or "", msg.get("thread_ts"), user_id, local_tracked
+            channel,
+            msg.get("text") or "",
+            msg.get("thread_ts"),
+            user_id,
+            local_tracked,
+            msg.get("parent_user_id"),
         ):
             continue
         to_forward.append(msg)
@@ -1506,16 +1517,20 @@ class Relay:
             )
             return
         if bot.forward_only == "mentions_dms":
+            parent_user_id = event.get("parent_user_id")
             if not should_forward_mentions_dms(
                 compact.get("channel"),
                 compact.get("text") or "",
                 compact.get("thread_ts"),
                 bot.user_id,
                 bot.threads.snapshot(),
+                parent_user_id,
             ):
                 self._append_event(bot, compact)
                 LOG.info("logged %s event for %s (not DM, mention, or tracked thread)", event_type, bot.name)
                 return
+            if compact.get("thread_ts") and bot.user_id and parent_user_id == bot.user_id:
+                bot.threads.add(compact.get("channel"), compact.get("thread_ts"))
         if not bot.webhook_url:
             self._append_event(bot, compact)
             LOG.info("logged %s event for %s (no webhook)", event_type, bot.name)
