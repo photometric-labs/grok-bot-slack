@@ -598,6 +598,17 @@ def slack_ts_gt(left: str | None, right: str | None) -> bool:
         return left > right
 
 
+def is_bot_message(event: dict[str, Any] | None) -> bool:
+    """True for Slack app/bot posts, including chat.postMessage events with no subtype."""
+    if not isinstance(event, dict):
+        return False
+    if event.get("subtype") == "bot_message" or event.get("bot_profile"):
+        return True
+    if event.get("bot_id") and not event.get("user"):
+        return True
+    return False
+
+
 def is_loop_event(
     event: dict[str, Any],
     user_id: str | None,
@@ -606,9 +617,18 @@ def is_loop_event(
 ) -> bool:
     if user_id and event.get("user") == user_id:
         return True
-    if bot_id and event.get("bot_id") == bot_id:
+    incoming_bot_id = event.get("bot_id")
+    # Human admin posts via this app's user token can carry a bot_id plus a distinct
+    # human user and no bot_profile; those must still be forwarded.
+    human_user_token = bool(
+        event.get("user")
+        and event.get("user") != user_id
+        and not event.get("bot_profile")
+        and event.get("subtype") != "bot_message"
+    )
+    if bot_id and incoming_bot_id == bot_id and not human_user_token:
         return True
-    if event.get("subtype") == "bot_message" and event.get("bot_id") in relay_bot_ids:
+    if incoming_bot_id and incoming_bot_id in relay_bot_ids and not human_user_token:
         return True
     return False
 
@@ -657,7 +677,11 @@ def select_catchup_forwards(
 
     def consider_track(msg: dict[str, Any]) -> None:
         participates = event_participates(user_id, msg.get("user"), msg.get("text") or "")
-        own_parent = bool(user_id) and msg.get("parent_user_id") == user_id
+        own_parent = (
+            bool(user_id)
+            and msg.get("parent_user_id") == user_id
+            and not is_bot_message(msg)
+        )
         if participates or own_parent:
             ch = msg.get("channel") or ""
             root = thread_root(msg.get("thread_ts"), msg.get("ts"))
@@ -690,7 +714,7 @@ def select_catchup_forwards(
             msg.get("thread_ts"),
             user_id,
             local_tracked,
-            msg.get("parent_user_id"),
+            None if is_bot_message(msg) else msg.get("parent_user_id"),
         ):
             continue
         to_forward.append(msg)
@@ -1517,7 +1541,7 @@ class Relay:
             )
             return
         if bot.forward_only == "mentions_dms":
-            parent_user_id = event.get("parent_user_id")
+            parent_user_id = None if is_bot_message(event) else event.get("parent_user_id")
             if not should_forward_mentions_dms(
                 compact.get("channel"),
                 compact.get("text") or "",

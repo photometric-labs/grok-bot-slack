@@ -83,6 +83,35 @@ class MentionsDmsFilterTest(unittest.TestCase):
         self.assertTrue(r._is_loop(bot, {"user": BOT, "text": "i posted this", "thread_ts": THREAD}))
         self.assertTrue(r._is_loop(bot, {"bot_id": "B123BOT", "subtype": "bot_message"}))
         self.assertFalse(r._is_loop(bot, {"user": "U999OTHER", "text": "follow up", "thread_ts": THREAD}))
+        # Human admin post via this app's user token: distinct human user, bot_id, no bot_profile.
+        self.assertFalse(
+            relay.is_loop_event(
+                {"user": "UADMIN", "bot_id": "B123BOT", "app_id": "A123APP", "text": "admin ping"},
+                BOT,
+                "B123BOT",
+                {"B123BOT"},
+            )
+        )
+
+    def test_real_other_relay_bot_message_without_subtype_is_a_loop(self) -> None:
+        other = {
+            "user": "U0OTHERBOT",
+            "bot_id": "B0OTHERBOT",
+            "app_id": "A0OTHERAPP",
+            "bot_profile": {"id": "B0OTHERBOT", "app_id": "A0OTHERAPP", "name": "Other Bot"},
+            "text": "bot follow-up",
+            "thread_ts": THREAD,
+            "parent_user_id": BOT,
+        }
+        self.assertTrue(relay.is_bot_message(other))
+        self.assertTrue(
+            relay.is_loop_event(other, BOT, "B123BOT", {"B123BOT", "B0OTHERBOT"})
+        )
+        self.assertFalse(
+            relay.should_forward_mentions_dms(
+                CHANNEL, other["text"], THREAD, BOT, {}, parent_user_id=None
+            )
+        )
 
     def test_participation_and_root(self) -> None:
         self.assertTrue(relay.event_participates(BOT, BOT, "own post"))
@@ -220,6 +249,61 @@ class ThreadTrackerTest(unittest.TestCase):
                 CHANNEL, "and another thing", THREAD, BOT, bot.threads.snapshot()
             )
         )
+
+    def test_real_other_bot_reply_does_not_track_or_forward_on_parent_user_id(self) -> None:
+        bot = relay.BotRuntime(
+            {
+                "name": "bot-two",
+                "app_token_env": "MISSING_APP",
+                "bot_token_env": "MISSING_BOT",
+                "forward": "mentions_dms",
+            }
+        )
+        bot.user_id = BOT
+        bot.bot_id = "B123BOT"
+        other_bot = relay.BotRuntime(
+            {
+                "name": "bot-other",
+                "app_token_env": "MISSING_APP",
+                "bot_token_env": "MISSING_BOT",
+            }
+        )
+        other_bot.bot_id = "B0OTHERBOT"
+        r = relay.Relay({"bots": []})
+        r.bots = [bot, other_bot]
+        r.by_name = {bot.name: bot, other_bot.name: other_bot}
+        real_bot_reply = {
+            "type": "message",
+            "user": "U0OTHERBOT",
+            "bot_id": "B0OTHERBOT",
+            "app_id": "A0OTHERAPP",
+            "bot_profile": {"id": "B0OTHERBOT", "app_id": "A0OTHERAPP", "name": "Other Bot"},
+            "text": "bot follow-up",
+            "channel": CHANNEL,
+            "ts": FOLLOW,
+            "thread_ts": THREAD,
+            "parent_user_id": BOT,
+        }
+        r._handle_payload(bot, {"type": "event_callback", "event": real_bot_reply})
+        self.assertFalse(bot.threads.contains(CHANNEL, THREAD))
+        no_parent = dict(real_bot_reply)
+        no_parent["ts"] = "1733440200.000300"
+        no_parent.pop("parent_user_id")
+        r._handle_payload(bot, {"type": "event_callback", "event": no_parent})
+        self.assertFalse(bot.threads.contains(CHANNEL, THREAD))
+        tracked: dict[str, set[str]] = {}
+        to_fwd, _, _ = relay.select_catchup_forwards(
+            [{**real_bot_reply, "channel": CHANNEL}],
+            user_id=BOT,
+            bot_id="B123BOT",
+            relay_bot_ids={"B123BOT", "B0OTHERBOT"},
+            forward_only="mentions_dms",
+            tracked=tracked,
+            already=set(),
+            last_seen={},
+        )
+        self.assertEqual(to_fwd, [])
+        self.assertNotIn(THREAD, tracked.get(CHANNEL, set()))
 
     def test_remember_outgoing_from_post_and_upload(self) -> None:
         bot = relay.BotRuntime(

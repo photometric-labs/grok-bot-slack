@@ -91,12 +91,19 @@ function isOwnMessage(ev, ownUsers, ids) {
   return !ev.user || ownUsers.includes(ev.user);
 }
 
-// Incoming thread reply from another bot (or this bot). A human posting with this app's user
-// token may carry bot_id/app_id plus a distinct human user, and must still count as human.
-function isNonHumanSender(ev, ownUsers) {
-  if (ev.subtype === "bot_message") return true;
+// Incoming thread reply from another bot (or this bot). Real chat.postMessage bot events carry
+// user + bot_id + app_id + bot_profile and often omit subtype "bot_message". A human posting with
+// this app's user token may carry bot_id/app_id plus a distinct human user and no bot_profile.
+function isNonHumanSender(ev, ownUsers, ids = {}) {
+  if (ev.subtype === "bot_message" || ev.bot_profile) return true;
   if (!ev.bot_id) return false;
-  return !(ev.user && !ownUsers.includes(ev.user));
+  const humanUser = Boolean(ev.user && !ownUsers.includes(ev.user));
+  if (!humanUser) return true;
+  // Another app's ids are a bot even when Slack fills in that bot's user id.
+  if (ids.appId && ev.app_id && ev.app_id !== ids.appId) return true;
+  // User-token posts in this workspace use a distinct bot_id plus this app's app_id.
+  if (ids.botId && ev.bot_id !== ids.botId && !(ids.appId && ev.app_id === ids.appId)) return true;
+  return false;
 }
 
 // File-only messages (Slack voice clips, uploads with no caption) arrive with text "" and subtype file_share.
@@ -176,7 +183,7 @@ export function decide(envelope, ids = {}) {
   // A channel / group-DM message that @mentions the bot also arrives as app_mention; forward only that copy.
   if (ownUsers.some((u) => rawText.includes(`<@${u}>`))) return { compact: null, reason: "mention_duplicate_of_app_mention" };
   if (threadTs && threadTs !== ts) {
-    const fromBot = isNonHumanSender(ev, ownUsers);
+    const fromBot = isNonHumanSender(ev, ownUsers, ids);
     // Stateless fast-path: a human reply to this bot's own parent needs no conversations.replies call.
     if (!fromBot && ev.parent_user_id && ownUsers.includes(ev.parent_user_id)) {
       return { compact, reason: "thread_reply_own_parent" };

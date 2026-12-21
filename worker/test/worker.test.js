@@ -243,6 +243,20 @@ test("another bot replying in this bot's thread without an @mention is skipped",
   assert.deepEqual(slackCalls, ["C1|51.1"]);
 }, { "C1|51.1": [{ user: "UBOT", text: "bot-one root" }, { user: "UOTHER", bot_id: "BOTHER", subtype: "bot_message", text: "bot follow-up" }] }));
 
+// Real chat.postMessage bot events in this workspace: user + bot_id + app_id + bot_profile, no subtype.
+const realOtherBot = (o = {}) => msg({
+  user: "U0OTHERBOT", bot_id: "B0OTHERBOT", app_id: "A0OTHERAPP",
+  bot_profile: { id: "B0OTHERBOT", app_id: "A0OTHERAPP", name: "Other Bot" },
+  text: "bot follow-up", ...o,
+});
+
+test("real Slack bot reply (bot_id + bot_profile, no subtype) in this bot's thread is skipped", () => withFetch(async (calls, slackCalls) => {
+  await run(signed(JSON.stringify(realOtherBot({ ts: "52.2", thread_ts: "52.1", parent_user_id: "UBOT" }))), envCfg);
+  await run(signed(JSON.stringify(realOtherBot({ ts: "52.3", thread_ts: "52.1" }))), envCfg);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(slackCalls, ["C1|52.1", "C1|52.1"]);
+}, { "C1|52.1": [{ user: "UBOT", text: "bot-one root" }, { user: "U0OTHERBOT", bot_id: "B0OTHERBOT", app_id: "A0OTHERAPP", bot_profile: { id: "B0OTHERBOT" }, text: "bot follow-up" }] }));
+
 // --- reaction_added (7 Dec 2026) ---
 const react = (o = {}, item = {}) => cb({
   type: "reaction_added", user: "UH", reaction: "eyes", item_user: "UBOT", event_ts: "5.5",
