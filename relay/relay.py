@@ -323,6 +323,33 @@ def post_as_admin(
         return 502, {"ok": False, "error": _slack_error(exc)}
 
 
+def prepare_chat_post_kwargs(body: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Build chat.postMessage kwargs from a POST /post body.
+
+    `text` stays required as the notification/accessibility fallback. Optional
+    `blocks` and `attachments` are forwarded when they are lists. `None` is ignored.
+    Returns (kwargs, None) on success, or (None, error payload) on validation failure.
+    """
+    channel = body.get("channel")
+    text = body.get("text")
+    if not channel or text is None:
+        return None, {"ok": False, "error": "channel and text are required"}
+    kwargs: dict[str, Any] = {"channel": channel, "text": text}
+    if body.get("thread_ts"):
+        kwargs["thread_ts"] = body["thread_ts"]
+    blocks = body.get("blocks")
+    if blocks is not None:
+        if not isinstance(blocks, list):
+            return None, {"ok": False, "error": "blocks must be a list"}
+        kwargs["blocks"] = blocks
+    attachments = body.get("attachments")
+    if attachments is not None:
+        if not isinstance(attachments, list):
+            return None, {"ok": False, "error": "attachments must be a list"}
+        kwargs["attachments"] = attachments
+    return kwargs, None
+
+
 def validate_upload_path(path_str: str | None) -> tuple[str | None, str | None]:
     """Return (realpath, None) if the file may be uploaded, else (None, error)."""
     if not path_str or not str(path_str).strip():
@@ -1786,14 +1813,12 @@ class Relay:
                     self._handle_upload(bot, body)
 
             def _handle_post(self, bot: BotRuntime, body: dict[str, Any]) -> None:
-                channel = body.get("channel")
-                text = body.get("text")
-                if not channel or text is None:
-                    self._json(400, {"ok": False, "error": "channel and text are required"})
+                kwargs, err = prepare_chat_post_kwargs(body)
+                if err:
+                    self._json(400, err)
                     return
-                kwargs: dict[str, Any] = {"channel": channel, "text": text}
-                if body.get("thread_ts"):
-                    kwargs["thread_ts"] = body["thread_ts"]
+                assert kwargs is not None
+                channel = kwargs["channel"]
                 try:
                     resp = bot.web.chat_postMessage(**kwargs)
                     data = dict(resp.data)

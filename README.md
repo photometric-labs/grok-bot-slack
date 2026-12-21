@@ -49,6 +49,8 @@ curl -X POST http://127.0.0.1:8787/post -H 'Content-Type: application/json' \
 
 Add `"thread_ts"` to reply in a thread. `/status` takes the same `bot`, `channel` and `thread_ts`, plus `"clear":true` to remove it.
 
+`/post` also accepts optional `"blocks"` (Slack Block Kit) and `"attachments"` lists, forwarded as-is to `chat.postMessage`. Keep `"text"` as the notification/accessibility fallback. Non-list `blocks` or `attachments` return HTTP 400.
+
 ## Tests
 
 ```bash
